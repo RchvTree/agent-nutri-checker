@@ -54,7 +54,7 @@ def set_user_profile(name: str, age: int, goal: str, height: float, weight: floa
 
     :param name: User's name (e.g., "John Doe")
     :param age: User's age in years (e.g., 30)
-    :param goal: User's fitness goal. Must be one of: "Weight Loss", "Muscle Growth", or "General Management" (e.g., "Weight Loss")
+    :param goal: User's fitness goal. Must be one of: "Weight Loss", "Muscle Growth", "Diabetes Management", or "General Management" (e.g., "Weight Loss")
     :param height: User's height in centimeters (cm) (e.g., 175.5)
     :param weight: User's weight in kilograms (e.g., 70.2)
     """
