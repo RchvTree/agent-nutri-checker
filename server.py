@@ -12,6 +12,7 @@ mcp = FastMCP("Bapsang-Agent")
 
 # File path to store temporary user profile data for local testing
 PROFILE_FILE = "user_profile.json"
+DAILY_LOG_FILE = "daily_log.json" # File to store the user's daily food intake logs
 
 def save_profile(data):
     """Saves the user profile data to a local JSON file."""
@@ -44,6 +45,68 @@ def load_profile():
         "height": 0.0,
         "weight": 0.0,
     }
+
+# Helper Functions for Nutrition Logistics
+def _calculate_daily_targets(profile):
+    """
+    Calculates personalized daily nutritional targets using the Mifflin-St Jeor Equation.
+    Adjusts targets dynamically based on the user's specific health goal.
+    """
+    height = profile.get("height", 0.0)
+    weight = profile.get("weight", 0.0)
+    age = profile.get("age", 20)
+    goal = profile.get("goal", "General Management")
+
+    # If profile is incomplete, return standard fallback constraints
+    if height == 0.0 or weight == 0.0:
+        return {
+            "calories": 2000,
+            "carbs": 250,
+            "protein": 65,
+            "fat": 65,
+            "sugar": 50,
+            "sodium": 2000,
+        }
+    
+    # Calculate Basal Metabolic Rate (BMR) & Total Daily Energy Expenditure (TDEE)
+    bmr = (10 * weight) + (6.25 * height) - (5 * age) - 80
+    tdee = bmr * 1.375 # Assuming light daily activity
+
+    # Adjust targets based on the health goal
+    targets = {
+        "calories": round(tdee),
+        "carbs": round((tdee * 0.50) / 4), # 50% of energy from carbs
+        "protein": round((tdee * 0.20) / 4), # 20% of energy from protein
+        "fat": round((tdee * 0.30) / 9), # 30% of energy from fat
+        "sugar": 50, # Recommended daily sugar limit (g)
+        "sodium": 2000, # WHO recommended daily sodium limit (mg)
+    }
+
+    if goal == "Weight Loss":
+        targets["calories"] -= 500
+        targets["sugar"] = 30 # Stricter sugar limit for weight loss
+    elif goal == "Muscle Growth":
+        targets["calories"] += 300
+        targets["protein"] = round(weight * 1.6) # High protein target for hypertrophy
+    elif goal == "Diabetes Management":
+        targets["sugar"] = 25 # Strict safety limit for blood sugar spikes
+
+    return targets
+
+def _load_daily_log():
+    """Loads the food log for the current session."""
+    if os.path.exists(DAILY_LOG_FILE):
+        with open(DAILY_LOG_FILE, "r", encoding="utf-8") as f:
+            try:
+                return json.load(f)
+            except json.JSONDecodeError:
+                pass
+    return {"meals": [], "totals": {"calories": 0.0, "carbs": 0.0, "protein": 0.0, "fat": 0.0, "sugar": 0.0, "sodium": 0.0}}
+
+def _save_daily_log(log_data):
+    """Saves the food logs to a local JSON file."""
+    with open(DAILY_LOG_FILE, "w", encoding="utf-8") as f:
+        json.dump(log_data, f, ensure_ascii=False, indent=4)
 
 # Register MCP tool to set or update the user profile
 @mcp.tool()
@@ -148,6 +211,62 @@ def get_food_nutrition(food_name: str) -> str:
         return "Error: The request to the Nutrition Database timed out. Please try again later."
     except Exception as e:
         return f"An unexpected error occurred while fetching nutrition data: {str(e)}"
+
+@mcp.tool()
+def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
+    """
+    Logs a food item eaten by the user and automatically accumulates their daily nutritional totals.
+    Trigger this tool when the user states they have eaten something.
+    
+    :param food_name: The name of the food item in Korean (e.g., "짜장면", "닭가습살", "김치찌개")
+    :param amount_multiplier: The quantity multiplier relative to 1 standard serving size (e.g., 1.0 for one serving, 0.5 for half, 2.0 for double).
+    """
+    # 1. Fetch nutritional values for 1 serving size of the food
+    nutrition_json_str = get_food_nutrition(food_name)
+    if "Error" in nutrition_json_str or "No nutritional data found" in nutrition_json_str:
+        return nutrition_json_str  # Return error mapping if data fetch fails
+    
+    food_info = json.loads(nutrition_json_str)
+
+    # 2. Scale the values by the amount multiplier provided by the LLM agent
+    try:
+        scaled_calories = float(food_info.get("calories", 0)) * amount_multiplier
+        scaled_carbs = float(food_info.get("carbs", 0)) * amount_multiplier
+        scaled_protein = float(food_info.get("protein", 0)) * amount_multiplier
+        scaled_fat = float(food_info.get("fat", 0)) * amount_multiplier
+        scaled_sugar = float(food_info.get("sugar", 0)) * amount_multiplier
+        scaled_sodium = float(food_info.get("sodium", 0)) * amount_multiplier
+    except ValueError:
+        return "Error: Failed to process numerical values from the nutrition database data records."
+    
+    # 3. Load existing daily log and append current meal
+    log = _load_daily_log()
+    log["meals"].append({
+        "food_name": food_info["food_name"],
+        "multiplier": amount_multiplier,
+        "calories": round(scaled_calories, 1)
+    })
+    
+    # 4. Update accumulated totals
+    log["totals"]["calories"] = round(log["totals"]["calories"] + scaled_calories, 1)
+    log["totals"]["carbs"] = round(log["totals"]["carbs"] + scaled_carbs, 1)
+    log["totals"]["protein"] = round(log["totals"]["protein"] + scaled_protein, 1)
+    log["totals"]["fat"] = round(log["totals"]["fat"] + scaled_fat, 1)
+    log["totals"]["sugar"] = round(log["totals"]["sugar"] + scaled_sugar, 1)
+    log["totals"]["sodium"] = round(log["totals"]["sodium"] + scaled_sodium, 1)
+
+    _save_daily_log(log)
+
+    # 5. Fetch targets to show current progress percentage
+    profile = load_profile()
+    targets = _calculate_daily_targets(profile)
+
+    cal_percentage = round((log["totals"]["calories"] / targets["calories"]) * 100, 1) if targets["calories"] > 0 else 0.0
+
+    return (
+        f"Successfully logged {amount_multiplier} serving(s) of {food_info['food_name']}.\n"
+        f"Today's Accumulated Calories: {log['totals']['calories']} / {targets['calories']} kcal ({cal_percentage}% of your daily target).\n"
+    )
 
 if __name__ == "__main__":
     mcp.run()
