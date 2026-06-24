@@ -46,7 +46,8 @@ def load_profile():
         "weight": 0.0,
     }
 
-# Helper Functions for Nutrition Logistics
+# --- Helper Functions for Nutrition Logistics ---
+
 def _calculate_daily_targets(profile):
     """
     Calculates personalized daily nutritional targets using the Mifflin-St Jeor Equation.
@@ -107,6 +108,8 @@ def _save_daily_log(log_data):
     """Saves the food logs to a local JSON file."""
     with open(DAILY_LOG_FILE, "w", encoding="utf-8") as f:
         json.dump(log_data, f, ensure_ascii=False, indent=4)
+
+# --- Core Tools ---
 
 # Register MCP tool to set or update the user profile
 @mcp.tool()
@@ -267,6 +270,50 @@ def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
         f"Successfully logged {amount_multiplier} serving(s) of {food_info['food_name']}.\n"
         f"Today's Accumulated Calories: {log['totals']['calories']} / {targets['calories']} kcal ({cal_percentage}% of your daily target).\n"
     )
+
+@mcp.tool()
+def get_daily_report() -> str:
+    """
+    Generates a comprehensive daily nutrional report comparing the user's total intake against their personalized targets.
+    Trigger this tool when the user asks for a summary of what they ate today, an anlysis of their nutrition, or a health report.
+    """
+    profile = load_profile()
+    targets = _calculate_daily_targets(profile)
+    log = _load_daily_log()
+    totals = log["totals"]
+
+    report = {
+        "user_meta": {
+            "name": profile.get("name", "User"),
+            "goal": profile.get("goal", "General Management"),
+            "logged_meals": [f"{m['food_name']} (x{m['multiplier']})" for m in log.get("meals", [])]
+        },
+        "nutrients": {}
+    }
+
+    # Generate comparative data for each key nutrient
+    for nutrient, target_val in targets.items():
+        actual_val = totals.get(nutrient, 0.0)
+        percentage = round((actual_val / target_val) * 100, 1) if target_val > 0 else 0.0
+        diff = round(actual_val - target_val, 1)
+
+        # Decide the nutritional evaluation status
+        if diff > 0:
+            status = "Excess"
+        elif diff <0 and nutrient in ["protein", "calories"]:
+            status = "Deficit" # For calories and protein, staying under might mean deficit
+        else:
+            status = "Safe / Within Range"
+
+        report["nutrients"][nutrient] = {
+            "current_intake": actual_val,
+            "target_guideline": target_val,
+            "achievement_percentage": percentage,
+            "net_difference": diff,
+            "evaluation": status
+        }
+
+    return json.dumps(report, ensure_ascii=False, indent=2)
 
 if __name__ == "__main__":
     mcp.run()
