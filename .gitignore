@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 user_profile.json
 .env
+.DS_Store
