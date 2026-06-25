@@ -166,7 +166,7 @@ def get_food_nutrition(food_name: str) -> str:
     
     # Open API Endpoint for Food Nutrition Database
     # Force HTTPS and inject the API key directly into the URL (Workaround for Public Data Portal auth bug)
-    url = f"https://apis.data.go.kr/1471000/FoodNtrIrdntInfoService1/getFoodNtrItmList1?serviceKey={API_KEY}"
+    url = f"http://apis.data.go.kr/1471000/FoodNtrIrdntInfoService1/getFoodNtrItmList1?serviceKey={API_KEY}"
 
     # Request parameters according to the government data spec
     # Exclude serviceKey from the params payload to prevent double-encoding issues
@@ -177,16 +177,32 @@ def get_food_nutrition(food_name: str) -> str:
         "type": "json",
     }
 
+    # Create or clear the debug log file inside the project directory
+    with open("api_debug.log", "w", encoding="utf-8") as log_file:
+        log_file.write("=== BAPSANG AGENT API TRACE LOG ===\n")
+        log_file.write(f"Target Food Query: {food_name}\n")
+        log_file.write(f"Request URL: {url}\n\n")
+
     try:
+
         response = requests.get(url, params=params, timeout=5)
 
-        # [DEBUGGING] Print the actual status code and response body from the government server to the terminal
-        print(f"\n[API DEBUG] Status Code: {response.status_code}")
-        print(f"[API DEBUG] Response Body: {response.text[:500]}\n")
+        # Log basic network responses directly to the local file
+        with open("api_debug.log", "a", encoding="utf-8") as log_file:
+            log_file.write(f"[NETWORK INFO] HTTP Status Code: {response.status_code}\n")
+            log_file.write(f"[RAW RESPONSE TEXT (FIRST 500 CHARS)]:\n{response.text[:500]}\n\n")
 
         # Check if the HTTP request was successful
         # Fallback to robust Mock data if the government server returns HTTP 500 or fails
         if response.status_code != 200:
+            with open("api_debug.log", "a", encoding="utf-8") as log_file:
+                log_file.write("[FALLBACK] Non-200 status code. Switched to Mock Data.\n")
+            return _get_mock_nutrition_data(food_name)
+        
+        # Check if the response is actually an unexpected XML error disguised as a 200 OK response
+        if response.txt.strip().startswith("<"):
+            with open("api_debug.log", "a", encoding="utf-8") as log_file:
+                log_file.write("[CRITICAL TRAP DETECTED] Government server returned XML error payload instead of JSON!\n")
             return _get_mock_nutrition_data(food_name)
         
         data = response.json()
@@ -207,6 +223,8 @@ def get_food_nutrition(food_name: str) -> str:
 
         # Fallback to mock data even when no search results are found
         if not items:
+            with open("api_debug.log", "a", encoding="utf-8") as log_file:
+                log_file.write("[FALLBACK] Search yielded zero items. Switched to Mock Data.\n")
             return _get_mock_nutrition_data(food_name)
         
         # Extract the first matching food item's data
@@ -225,11 +243,18 @@ def get_food_nutrition(food_name: str) -> str:
         }
 
         # Return as a neat JSON string for ChatGPT to read and parse easily
+        with open("api_debug.log", "a", encoding="utf-8") as log_file:
+            log_file.write("[SUCCESS] Successfully parsed JSON records from government database.\n")
         return json.dumps(nutrition_info, ensure_ascii=False, indent=2)
     
     except Exception as e:
         # Return mock data on timeout or unexpected exceptions to prevent service disruption
+        # CRITICAL DEBUG: If requests.get crashes instantly, catch and print the exact error here
+        # Catch unexpected exception and trace them completely into the file
+        with open("api_debug.log", "a", encoding="utf-8") as log_file:
+            log_file.write(f"[CRITICAL EXCEPTION] Operation failed due to: {str(e)}\n")
         return _get_mock_nutrition_data(food_name)
+
     
 def _get_mock_nutrition_data(food_name: str) -> str:
     """
