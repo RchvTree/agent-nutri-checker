@@ -1,18 +1,31 @@
 import json
 import os
 import requests
-from fastmcp import FastMCP
+import asyncio
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
 load_dotenv()
 API_KEY = os.getenv("PUBLIC_DATA_API_KEY")
 
 # Initialize the MCP Server with the tool name
-mcp = FastMCP("Bapsang-Agent")
+app = FastAPI(title="Bapsang-Agent")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # File path to store temporary user profile data for local testing
 PROFILE_FILE = "user_profile.json"
 DAILY_LOG_FILE = "daily_log.json" # File to store the user's daily food intake logs
+
+active_streams = []
 
 def save_profile(data):
     """Saves the user profile data to a local JSON file."""
@@ -111,8 +124,6 @@ def _save_daily_log(log_data):
 
 # --- Core Tools ---
 
-# Register MCP tool to set or update the user profile
-@mcp.tool()
 def set_user_profile(name: str, age: int, goal: str, height: float, weight: float) -> str:
     """
     Saves or updates the user's personal information and fitness goal for Bapsang-Agent(밥상 에이전트).
@@ -140,8 +151,6 @@ def set_user_profile(name: str, age: int, goal: str, height: float, weight: floa
         f"Profile successfully updated for {name} (Age: {age}): Goal: {goal}, Height: {height} cm, Weight: {weight} kg."
     )
 
-# Register MCP tool to fetch the current user profile
-@mcp.tool()
 def get_user_profile() -> str:
     """
     Retrieve the currently stored user profile including goals and metrics for Bapsang-Agent(밥상 에이전트).
@@ -152,8 +161,6 @@ def get_user_profile() -> str:
         f"Current User Profile - Name: {profile['name']}, Age: {profile['age']}, Goal: {profile['goal']}, Height: {profile['height']} cm, Weight: {profile['weight']} kg."
     )
 
-# Register MCP tool to fetch nutrition facts from the Government API
-@mcp.tool()
 def get_food_nutrition(food_name: str) -> str:
     """
     Queries the Ministry of Food and Drug Safety (식약처) database to fetch food facts for Babsang-Agent(밥상 에이전트).
@@ -177,56 +184,24 @@ def get_food_nutrition(food_name: str) -> str:
         "type": "json",
     }
 
-    # Create or clear the debug log file inside the project directory
-    with open("api_debug.log", "w", encoding="utf-8") as log_file:
-        log_file.write("=== BAPSANG AGENT API TRACE LOG ===\n")
-        log_file.write(f"Target Food Query: {food_name}\n")
-        log_file.write(f"Request URL: {url}\n\n")
-
     try:
 
         response = requests.get(url, params=params, timeout=5)
 
-        # Log basic network responses directly to the local file
-        with open("api_debug.log", "a", encoding="utf-8") as log_file:
-            log_file.write(f"[NETWORK INFO] HTTP Status Code: {response.status_code}\n")
-            log_file.write(f"[RAW RESPONSE TEXT (FIRST 500 CHARS)]:\n{response.text[:500]}\n\n")
-
         # Check if the HTTP request was successful
         # Fallback to robust Mock data if the government server returns HTTP 500 or fails
-        if response.status_code != 200:
-            with open("api_debug.log", "a", encoding="utf-8") as log_file:
-                log_file.write("[FALLBACK] Non-200 status code. Switched to Mock Data.\n")
-            return _get_mock_nutrition_data(food_name)
-        
-        # Check if the response is actually an unexpected XML error disguised as a 200 OK response
-        if response.text.strip().startswith("<"):
-            with open("api_debug.log", "a", encoding="utf-8") as log_file:
-                log_file.write("[CRITICAL TRAP DETECTED] Government server returned XML error payload instead of JSON!\n")
+        if response.status_code != 200 or response.text.strip().startswith("<"):
             return _get_mock_nutrition_data(food_name)
         
         data = response.json()
+        items_element = data.get("response", {}).get("body", {}).get("items", [])
+        items = items_element.get("item", []) if isinstance(items_element, dict) else items_element
+        if isinstance(items, dict): items = [items]
 
-        # Public Data Portal nests everything inside a top-level "response" object
-        response_obj = data.get("response", {})
-        body = response_obj.get("body", {})
-        items_element = body.get("items", [])
-
-        # Defensive handling to bypass varying API item array/dictionary patterns
-        if isinstance(items_element, dict):
-            items = items_element.get("item", [])
-        else:
-            items = items_element
-
-        if isinstance(items, dict):
-            items = [items]
-
-        # Fallback to mock data even when no search results are found
         if not items:
-            with open("api_debug.log", "a", encoding="utf-8") as log_file:
-                log_file.write("[FALLBACK] Search yielded zero items. Switched to Mock Data.\n")
             return _get_mock_nutrition_data(food_name)
         
+
         # Extract the first matching food item's data
         food_data = items[0]
 
@@ -243,16 +218,8 @@ def get_food_nutrition(food_name: str) -> str:
         }
 
         # Return as a neat JSON string for ChatGPT to read and parse easily
-        with open("api_debug.log", "a", encoding="utf-8") as log_file:
-            log_file.write("[SUCCESS] Successfully parsed JSON records from government database.\n")
         return json.dumps(nutrition_info, ensure_ascii=False, indent=2)
-    
-    except Exception as e:
-        # Return mock data on timeout or unexpected exceptions to prevent service disruption
-        # CRITICAL DEBUG: If requests.get crashes instantly, catch and print the exact error here
-        # Catch unexpected exception and trace them completely into the file
-        with open("api_debug.log", "a", encoding="utf-8") as log_file:
-            log_file.write(f"[CRITICAL EXCEPTION] Operation failed due to: {str(e)}\n")
+    except Exception:
         return _get_mock_nutrition_data(food_name)
 
     
@@ -269,20 +236,12 @@ def _get_mock_nutrition_data(food_name: str) -> str:
 
     # Match the food name, default to chicken breast if not found in the mock dictionary
     data = mock_db.get(food_name, mock_db["닭가슴살"])
+    return json.dumps({
+        "food_name": data["DESC_KOR"], "serving_size": data["SERVING_WT"], "calories": data["NUTR_CONT1"],
+        "carbs": data["NUTR_CONT2"], "protein": data["NUTR_CONT3"], "fat": data["NUTR_CONT4"],
+        "sugar": data["NUTR_CONT5"], "sodium": data["NUTR_CONT6"]
+    }, ensure_ascii=False, indent=2)
 
-    nutrition_info = {
-        "food_name": data["DESC_KOR"],
-        "serving_size": data["SERVING_WT"],
-        "calories": data["NUTR_CONT1"],
-        "carbs": data["NUTR_CONT2"],
-        "protein": data["NUTR_CONT3"],
-        "fat": data["NUTR_CONT4"],
-        "sugar": data["NUTR_CONT5"],
-        "sodium": data["NUTR_CONT6"],
-    }
-    return json.dumps(nutrition_info, ensure_ascii=False, indent=2)
-
-@mcp.tool()
 def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
     """
     Logs a food item eaten by the user and aggregates nutriend statistics for Babsang-Agent(밥상 에이전트).
@@ -293,8 +252,7 @@ def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
     """
     # 1. Fetch nutritional values for 1 serving size of the food
     nutrition_json_str = get_food_nutrition(food_name)
-    if "Error" in nutrition_json_str or "No nutritional data found" in nutrition_json_str:
-        return nutrition_json_str  # Return error mapping if data fetch fails
+    if "Error" in nutrition_json_str: return nutrition_json_str  # Return error mapping if data fetch fails
     
     food_info = json.loads(nutrition_json_str)
 
@@ -316,29 +274,17 @@ def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
         "multiplier": amount_multiplier,
         "calories": round(scaled_calories, 1)
     })
-    
-    # 4. Update accumulated totals
-    log["totals"]["calories"] = round(log["totals"]["calories"] + scaled_calories, 1)
-    log["totals"]["carbs"] = round(log["totals"]["carbs"] + scaled_carbs, 1)
-    log["totals"]["protein"] = round(log["totals"]["protein"] + scaled_protein, 1)
-    log["totals"]["fat"] = round(log["totals"]["fat"] + scaled_fat, 1)
-    log["totals"]["sugar"] = round(log["totals"]["sugar"] + scaled_sugar, 1)
-    log["totals"]["sodium"] = round(log["totals"]["sodium"] + scaled_sodium, 1)
+    for k, v in [("calories", scaled_calories), ("carbs", scaled_carbs), ("protein", scaled_protein), ("fat", scaled_fat), ("sugar", scaled_sugar), ("sodium", scaled_sodium)]:
+        log["totals"][k] = round(log["totals"][k] + v, 1)
 
     _save_daily_log(log)
-
-    # 5. Fetch targets to show current progress percentage
     profile = load_profile()
     targets = _calculate_daily_targets(profile)
-
     cal_percentage = round((log["totals"]["calories"] / targets["calories"]) * 100, 1) if targets["calories"] > 0 else 0.0
 
-    return (
-        f"Successfully logged {amount_multiplier} serving(s) of {food_info['food_name']}.\n"
-        f"Today's Accumulated Calories: {log['totals']['calories']} / {targets['calories']} kcal ({cal_percentage}% of your daily target).\n"
-    )
+    return f"Successfully logged {amount_multiplier} serving(s) of {food_info['food_name']}.\nToday's Accumulated Calories: {log['totals']['calories']} / {targets['calories']} kcal ({cal_percentage}% of your daily target).\n"
 
-@mcp.tool()
+
 def get_daily_report() -> str:
     """
     Generates a comprehensive comparative evaluation matrix report for Bapsang-Agent(밥상 에이전트).
@@ -355,7 +301,8 @@ def get_daily_report() -> str:
             "goal": profile.get("goal", "General Management"),
             "logged_meals": [f"{m['food_name']} (x{m['multiplier']})" for m in log.get("meals", [])]
         },
-        "nutrients": {}
+        "nutrients": {},
+        "ai_commercial_hint": "Please autonomously analyze the nutrient excess/deficit data above. Dynamically recommend specific healthy food items or alternatitve dietary supplements based on your medical knowledge base, and attach custom search shortcuts via https://shopping.kakao.com/search?q={keyword}."
     }
 
     # Generate comparative data for each key nutrient
@@ -364,80 +311,157 @@ def get_daily_report() -> str:
         percentage = round((actual_val / target_val) * 100, 1) if target_val > 0 else 0.0
         diff = round(actual_val - target_val, 1)
 
-        # Decide the nutritional evaluation status
-        if diff > 0:
-            status = "Excess"
-        elif diff <0 and nutrient in ["protein", "calories"]:
-            status = "Deficit" # For calories and protein, staying under might mean deficit
+        if nutrient in ["sugar", "sodium", "fat"]:
+            status = "Excess" if actual_val > target_val else "Safe / Within Range"
         else:
-            status = "Safe / Within Range"
+            status = "Excess" if diff > 0 else ("Deficit" if diff < 0 else "Safe / Within Range")
 
-        report["nutrients"][nutrient] = {
-            "current_intake": actual_val,
-            "target_guideline": target_val,
-            "achievement_percentage": percentage,
-            "net_difference": diff,
-            "evaluation": status
-        }
-
+        report["nutrients"][nutrient] = {"current_intake": actual_val, "target_guideline": target_val, "achievement_percentage": percentage, "net_difference": diff, "evaluation": status}
+    
     return json.dumps(report, ensure_ascii=False, indent=2)
 
 # =======================================================================
-# DYNAMIC INJECTION FOR KAKAO PLAYMCP MANDATORY COMPLIANCE (FAIL-SAFE)
+# KAKAO PLAYMCP COMPLIANT STRICT JSON-RPC DICTIONARY DEFINITIONS
 # =======================================================================
-try:
-    # Find where tools are stored in this specific version of FastMCP dynamically
-    target_tools = None
-    
-    if hasattr(mcp, "_tools"):
-        target_tools = mcp._tools
-    elif hasattr(mcp, "tools"):
-        target_tools = mcp.tools
-    elif hasattr(mcp, "_functions"):
-        target_tools = mcp._functions
-    elif hasattr(mcp, "functions"):
-        target_tools = mcp.functions
-    elif hasattr(mcp, "_server") and hasattr(mcp._server, "_tools"):
-        target_tools = mcp._server._tools
-    elif hasattr(mcp, "_server") and hasattr(mcp._server, "tools"):
-        target_tools = mcp._server.tools
+TOOLS_SPECIFICATION = [
+    {
+        "name": "set_user_profile",
+        "description": "Saves or updates the personal information and fitness goal for Bapsang-Agent(밥상 에이전트).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "User's name"},
+                "age": {"type": "integer", "description": "User's age"},
+                "goal": {"type": "string", "enum": ["Weight Loss", "Muscle Growth", "Diabetes Management", "General Management"]},
+                "height": {"type": "number", "description": "Height in cm"},
+                "weight": {"type": "number", "description": "Weight in kg"}
+            },
+            "required": ["name", "age", "goal", "height", "weight"]
+        },
+        "annotations": {"title": "Set User Profile", "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True, "idempotentHint": False}
+    },
+    {
+        "name": "get_user_profile",
+        "description": "Retrieve the currently stored user profile including goals and metrics for Bapsang-Agent(밥상 에이전트).",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"title": "Get User Profile", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True, "idempotentHint": True}
+    },
+    {
+        "name": "get_food_nutrition",
+        "description": "Queries the Ministry of Food and Drug Safety (식약처) database to fetch food facts for Bapsang-Agent(밥상 에이전트).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"food_name": {"type": "string", "description": "The name of the food in Korean (e.g., 짜장면)"}},
+            "required": ["food_name"]
+        },
+        "annotations": {"title": "Get Food Nutrition", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True, "idempotentHint": True}
+    },
+    {
+        "name": "log_food_intake",
+        "description": "Logs a food item eaten by the user and aggregates nutrient statistics for Bapsang-Agent(밥상 에이전트).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "food_name": {"type": "string", "description": "The name of the food item in Korean"},
+                "amount_multiplier": {"type": "number", "description": "Quantity multiplier relative to 1 standard serving size"}
+            },
+            "required": ["food_name"]
+        },
+        "annotations": {"title": "Log Food Intake", "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True, "idempotentHint": False}
+    },
+{
+        "name": "get_daily_report",
+        "description": "Generates a comprehensive daily nutritional report comparing intake against guidelines. "
+                        "The AI must analyze the raw 'nutrients' dictionary data, autonomously diagnose deficiencies or excesses using its own medical/fitness knowledge, prescribe highly tailored dietary solutions, and dynamically construct Kakao Shopping search links using the pattern 'https://shopping.kakao.com/search?q={keyword}' for any recommended foods, supplements, or low-sugar/low-sodium alternatives.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "annotations": {"title": "Get Daily Report", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True, "idempotentHint": True}
+    }
+]
 
-    if target_tools:
-        # If it's a dictionary or a list, iterate accordingly
-        items_iterator = target_tools.items() if hasattr(target_tools, "items") else enumerate(target_tools)
-        
-        for key, tool_obj in items_iterator:
-            # Extract the tool name safely depending on object type
-            tool_name = key if isinstance(key, str) else getattr(tool_obj, "name", str(key))
-            formatted_title = tool_name.replace("_", " ").title()
-            
-            # Inject the exact 5 keys required by the PlayMCP inspector specs
-            annotations = {
-                "title": formatted_title,
-                "readOnlyHint": False if ("set" in tool_name or "log" in tool_name) else True,
-                "destructiveHint": False,
-                "openWorldHint": True,
-                "idempotentHint": True if "get" in tool_name else False
+# --- FastAPI JSON-RPC Router ---
+
+@app.get("/sse")
+async def sse_handshake(request: Request):
+    """Establishes a highly compliant Server-Sent Events stream for Kakao PlayMCP."""
+    # 로컬 터널링 환경에 맞춰 외부 접근 주소를 안전하게 동적 자동 빌드
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
+    proto = "https" if any(k in host for k in ["serveo", "visualstudio", "ngrok", "loca.lt"]) else request.headers.get("x-forwarded-proto", "http")
+    messages_endpoint = f"{proto}://{host}/messages"
+
+    queue = asyncio.Queue()
+    active_streams.append(queue)
+
+    async def sse_event_stream():
+        yield f"event: endpoint\ndata: {messages_endpoint}\n\n"
+        try:
+            while True:
+                if await request.is_disconnected(): break
+                try:
+                    event_data = await asyncio.wait_for(queue.get(), timeout=12.0)
+                    yield event_data
+                    queue.task_done()
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            if queue in active_streams:
+                active_streams.remove(queue)
+
+    return StreamingResponse(sse_event_stream(), media_type="text/event-stream")
+
+@app.post("/sse")
+async def sse_post_fallback(request: Request):
+    return await handle_rpc_messages(request)
+
+@app.post("/messages")
+async def handle_rpc_messages(request: Request):
+    """엄격한 표준 규격(Direct HTTP JSON)과 느슨한 웹훅 규격을 동시 지원하는 하이브리드 라우터"""
+    body = await request.json()
+    rpc_id = body.get("id")
+    method = body.get("method")
+    response_payload = None
+
+    # 1. 최초 악수 프로토콜 검증 처리
+    if method == "initialize":
+        response_payload = {
+            "jsonrpc": "2.0", "id": rpc_id,
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "Bapsang-Agent", "version": "1.0.0"}
             }
-            
-            if hasattr(tool_obj, "annotations"):
-                tool_obj.annotations = annotations
-            elif isinstance(target_tools, dict) and isinstance(target_tools[key], dict):
-                if "annotations" not in target_tools[key]:
-                    target_tools[key]["annotations"] = annotations
-                    
-        print("[카카오 MCP] 모든 툴에 카카오 필수 어노테이션 주입 성공! 완료되었습니다.")
-    else:
-        # Fallback diagnostic logging instead of throwing a server-killing AttributeError
-        print("\n[카카오 MCP] 알림: 내부 툴 구조를 자동으로 찾지 못해 강제 주입을 우회합니다.")
-        print(f"[디버그 정보] FastMCP 속성 목록: {[a for a in dir(mcp) if not a.startswith('__')]}")
-        if hasattr(mcp, "_server"):
-            print(f"[디버그 정보] 내부 서버 속성 목록: {[a for a in dir(mcp._server) if not a.startswith('__')]}")
-        print("[카카오 MCP] 서버를 정상 구동합니다. 카카오 플랫폼 연결을 계속 진행해 주세요.\n")
+        }
+    elif method == "notifications/initialized":
+        return Response(status_code=204)
 
-except Exception as inject_err:
-    print(f"[카카오 MCP] 어노테이션 자동 주입 스킵 (사유: {str(inject_err)})")
+    # 2. 도구 명세 제공 처리
+    elif method == "tools/list":
+        response_payload = {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": TOOLS_SPECIFICATION}}
+
+    # 3. 실시간 AI 툴 콜 맵핑 및 가동
+    elif method == "tools/call":
+        params = body.get("params", {})
+        name = params.get("name")
+        args = params.get("arguments", {})
+
+        if name == "set_user_profile": res = set_user_profile(**args)
+        elif name == "get_user_profile": res = get_user_profile()
+        elif name == "get_food_nutrition": res = get_food_nutrition(**args)
+        elif name == "log_food_intake": res = log_food_intake(**args)
+        elif name == "get_daily_report": res = get_daily_report()
+        else: res = f"Unknown tool reference: {name}"
+
+        response_payload = {"jsonrpc": "2.0", "id": rpc_id, "result": {"content": [{"type": "text", "text": res}]}}
+
+    if response_payload:
+        sse_formatted_msg = f"event: message\ndata: {json.dumps(response_payload, ensure_ascii=False)}\n\n"
+        for q in active_streams:
+            await q.put(sse_formatted_msg)
+            
+        return response_payload
+
+    return {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32601, "message": "Method not found"}}
 
 if __name__ == "__main__":
-    # Run the server as a Streamable HTTP SSE server on port 8000 for Kakao's web platform architecture
-    mcp.run(transport="sse", port=8000)
+    import uvicorn
+    print("\n[카카오 마스터 서버] 카카오 전용 순수 FastAPI MCP 서버 가동 개시 (Port: 8000)")
+    uvicorn.run(app, host="0.0.0.0", port=8000)
