@@ -115,7 +115,7 @@ def _save_daily_log(log_data):
 @mcp.tool()
 def set_user_profile(name: str, age: int, goal: str, height: float, weight: float) -> str:
     """
-    Saves or updates the user's personal information and fitness goal.
+    Saves or updates the user's personal information and fitness goal for Bapsang-Agent(밥상 에이전트).
     Trigger this tool when the user introduces themselves or specifies their fitness objective.
 
     :param name: User's name (e.g., "John Doe")
@@ -144,7 +144,7 @@ def set_user_profile(name: str, age: int, goal: str, height: float, weight: floa
 @mcp.tool()
 def get_user_profile() -> str:
     """
-    Retrieve the currently stored user profile including personal details and health goals.
+    Retrieve the currently stored user profile including goals and metrics for Bapsang-Agent(밥상 에이전트).
     Trigger this tool before analyzing meals to provide personalized nutrition feedback.
     """
     profile = load_profile()
@@ -156,7 +156,7 @@ def get_user_profile() -> str:
 @mcp.tool()
 def get_food_nutrition(food_name: str) -> str:
     """
-    Queries the Ministry of Food and Drug Safety (식약처) database to get nutrition facts for a given food item.
+    Queries the Ministry of Food and Drug Safety (식약처) database to fetch food facts for Babsang-Agent(밥상 에이전트).
     Trigger this tool whenever the user mentions a food item they ate to analyze its nutritional content.
 
     :param food_name: The name of the food in Korean (e.g., "짜장면", "닭가습살", "김치찌개")
@@ -200,7 +200,7 @@ def get_food_nutrition(food_name: str) -> str:
             return _get_mock_nutrition_data(food_name)
         
         # Check if the response is actually an unexpected XML error disguised as a 200 OK response
-        if response.txt.strip().startswith("<"):
+        if response.text.strip().startswith("<"):
             with open("api_debug.log", "a", encoding="utf-8") as log_file:
                 log_file.write("[CRITICAL TRAP DETECTED] Government server returned XML error payload instead of JSON!\n")
             return _get_mock_nutrition_data(food_name)
@@ -285,8 +285,8 @@ def _get_mock_nutrition_data(food_name: str) -> str:
 @mcp.tool()
 def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
     """
-    Logs a food item eaten by the user and automatically accumulates their daily nutritional totals.
-    Trigger this tool when the user states they have eaten something.
+    Logs a food item eaten by the user and aggregates nutriend statistics for Babsang-Agent(밥상 에이전트).
+    Trigger this tool automatically when the user explicitly states they consumed a meal.
     
     :param food_name: The name of the food item in Korean (e.g., "짜장면", "닭가습살", "김치찌개")
     :param amount_multiplier: The quantity multiplier relative to 1 standard serving size (e.g., 1.0 for one serving, 0.5 for half, 2.0 for double).
@@ -341,7 +341,7 @@ def log_food_intake(food_name: str, amount_multiplier: float = 1.0) -> str:
 @mcp.tool()
 def get_daily_report() -> str:
     """
-    Generates a comprehensive daily nutrional report comparing the user's total intake against their personalized targets.
+    Generates a comprehensive comparative evaluation matrix report for Bapsang-Agent(밥상 에이전트).
     Trigger this tool when the user asks for a summary of what they ate today, an anlysis of their nutrition, or a health report.
     """
     profile = load_profile()
@@ -382,5 +382,62 @@ def get_daily_report() -> str:
 
     return json.dumps(report, ensure_ascii=False, indent=2)
 
+# =======================================================================
+# DYNAMIC INJECTION FOR KAKAO PLAYMCP MANDATORY COMPLIANCE (FAIL-SAFE)
+# =======================================================================
+try:
+    # Find where tools are stored in this specific version of FastMCP dynamically
+    target_tools = None
+    
+    if hasattr(mcp, "_tools"):
+        target_tools = mcp._tools
+    elif hasattr(mcp, "tools"):
+        target_tools = mcp.tools
+    elif hasattr(mcp, "_functions"):
+        target_tools = mcp._functions
+    elif hasattr(mcp, "functions"):
+        target_tools = mcp.functions
+    elif hasattr(mcp, "_server") and hasattr(mcp._server, "_tools"):
+        target_tools = mcp._server._tools
+    elif hasattr(mcp, "_server") and hasattr(mcp._server, "tools"):
+        target_tools = mcp._server.tools
+
+    if target_tools:
+        # If it's a dictionary or a list, iterate accordingly
+        items_iterator = target_tools.items() if hasattr(target_tools, "items") else enumerate(target_tools)
+        
+        for key, tool_obj in items_iterator:
+            # Extract the tool name safely depending on object type
+            tool_name = key if isinstance(key, str) else getattr(tool_obj, "name", str(key))
+            formatted_title = tool_name.replace("_", " ").title()
+            
+            # Inject the exact 5 keys required by the PlayMCP inspector specs
+            annotations = {
+                "title": formatted_title,
+                "readOnlyHint": False if ("set" in tool_name or "log" in tool_name) else True,
+                "destructiveHint": False,
+                "openWorldHint": True,
+                "idempotentHint": True if "get" in tool_name else False
+            }
+            
+            if hasattr(tool_obj, "annotations"):
+                tool_obj.annotations = annotations
+            elif isinstance(target_tools, dict) and isinstance(target_tools[key], dict):
+                if "annotations" not in target_tools[key]:
+                    target_tools[key]["annotations"] = annotations
+                    
+        print("[카카오 MCP] 모든 툴에 카카오 필수 어노테이션 주입 성공! 완료되었습니다.")
+    else:
+        # Fallback diagnostic logging instead of throwing a server-killing AttributeError
+        print("\n[카카오 MCP] 알림: 내부 툴 구조를 자동으로 찾지 못해 강제 주입을 우회합니다.")
+        print(f"[디버그 정보] FastMCP 속성 목록: {[a for a in dir(mcp) if not a.startswith('__')]}")
+        if hasattr(mcp, "_server"):
+            print(f"[디버그 정보] 내부 서버 속성 목록: {[a for a in dir(mcp._server) if not a.startswith('__')]}")
+        print("[카카오 MCP] 서버를 정상 구동합니다. 카카오 플랫폼 연결을 계속 진행해 주세요.\n")
+
+except Exception as inject_err:
+    print(f"[카카오 MCP] 어노테이션 자동 주입 스킵 (사유: {str(inject_err)})")
+
 if __name__ == "__main__":
-    mcp.run()
+    # Run the server as a Streamable HTTP SSE server on port 8000 for Kakao's web platform architecture
+    mcp.run(transport="sse", port=8000)
