@@ -380,13 +380,21 @@ TOOLS_SPECIFICATION = [
 
 # --- FastAPI JSON-RPC Router ---
 
+@app.get("/")
+@app.get("/mcp")
 @app.get("/sse")
 async def sse_handshake(request: Request):
     """Establishes a highly compliant Server-Sent Events stream for Kakao PlayMCP."""
-    # 로컬 터널링 환경에 맞춰 외부 접근 주소를 안전하게 동적 자동 빌드
     host = request.headers.get("x-forwarded-host") or request.headers.get("host") or "localhost:8000"
-    proto = "https" if any(k in host for k in ["serveo", "visualstudio", "ngrok", "loca.lt"]) else request.headers.get("x-forwarded-proto", "http")
-    messages_endpoint = f"{proto}://{host}/messages"
+    proto = "https" if any(k in host for k in ["serveo", "visualstudio", "ngrok", "loca.lt", "kakaocloud"]) else request.headers.get("x-forwarded-proto", "http")
+    
+    # 💡 카카오 클라우드 고유 경로(/mcp) 진입 여부에 따라 엔드포인트 주소를 동적 매핑합니다.
+    if "/mcp" in request.url.path:
+        messages_endpoint = f"{proto}://{host}/mcp"
+    elif "/sse" in request.url.path:
+        messages_endpoint = f"{proto}://{host}/messages"
+    else:
+        messages_endpoint = f"{proto}://{host}/"
 
     queue = asyncio.Queue()
     active_streams.append(queue)
@@ -408,10 +416,10 @@ async def sse_handshake(request: Request):
 
     return StreamingResponse(sse_event_stream(), media_type="text/event-stream")
 
-@app.post("/sse")
-async def sse_post_fallback(request: Request):
-    return await handle_rpc_messages(request)
 
+@app.post("/")
+@app.post("/mcp")
+@app.post("/sse")
 @app.post("/messages")
 async def handle_rpc_messages(request: Request):
     """엄격한 표준 규격(Direct HTTP JSON)과 느슨한 웹훅 규격을 동시 지원하는 하이브리드 라우터"""
