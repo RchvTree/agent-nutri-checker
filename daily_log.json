@@ -1,0 +1,27 @@
+{
+    "meals": [
+        {
+            "food_name": "닭가슴살 (Mock)",
+            "multiplier": 1.0,
+            "calories": 165.0
+        },
+        {
+            "food_name": "닭가슴살 (Mock)",
+            "multiplier": 1.0,
+            "calories": 165.0
+        },
+        {
+            "food_name": "닭가슴살 (Mock)",
+            "multiplier": 1.0,
+            "calories": 165.0
+        }
+    ],
+    "totals": {
+        "calories": 495.0,
+        "carbs": 0.0,
+        "protein": 93.0,
+        "fat": 10.8,
+        "sugar": 0.0,
+        "sodium": 222.0
+    }
+}
