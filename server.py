@@ -326,7 +326,7 @@ def get_daily_report() -> str:
 TOOLS_SPECIFICATION = [
     {
         "name": "set_user_profile",
-        "description": "Saves or updates the personal information and fitness goal for Bapsang-Agent(밥상 에이전트).",
+        "description": "Saves or updates the personal information and fitness goal for 밥상 에이전트 (Bapsang-Agent).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -342,13 +342,13 @@ TOOLS_SPECIFICATION = [
     },
     {
         "name": "get_user_profile",
-        "description": "Retrieve the currently stored user profile including goals and metrics for Bapsang-Agent(밥상 에이전트).",
+        "description": "Retrieve the currently stored user profile including goals and metrics for 밥상 에이전트 (Bapsang-Agent).",
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"title": "Get User Profile", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True, "idempotentHint": True}
     },
     {
         "name": "get_food_nutrition",
-        "description": "Queries the Ministry of Food and Drug Safety (식약처) database to fetch food facts for Bapsang-Agent(밥상 에이전트).",
+        "description": "Queries the Ministry of Food and Drug Safety (식약처) database to fetch food facts for 밥상 에이전트 (Bapsang-Agent).",
         "inputSchema": {
             "type": "object",
             "properties": {"food_name": {"type": "string", "description": "The name of the food in Korean (e.g., 짜장면)"}},
@@ -358,7 +358,7 @@ TOOLS_SPECIFICATION = [
     },
     {
         "name": "log_food_intake",
-        "description": "Logs a food item eaten by the user and aggregates nutrient statistics for Bapsang-Agent(밥상 에이전트).",
+        "description": "Logs a food item eaten by the user and aggregates nutrient statistics for 밥상 에이전트 (Bapsang-Agent).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -369,9 +369,9 @@ TOOLS_SPECIFICATION = [
         },
         "annotations": {"title": "Log Food Intake", "readOnlyHint": False, "destructiveHint": False, "openWorldHint": True, "idempotentHint": False}
     },
-{
+    {
         "name": "get_daily_report",
-        "description": "Generates a comprehensive daily nutritional report comparing intake against guidelines. "
+        "description": "Generates a comprehensive daily nutritional report comparing intake against guidelines for 밥상 에이전트 (Bapsang-Agent). "
                         "The AI must analyze the raw 'nutrients' dictionary data, autonomously diagnose deficiencies or excesses using its own medical/fitness knowledge, prescribe highly tailored dietary solutions, and dynamically construct Kakao Shopping search links using the pattern 'https://shopping.kakao.com/search?q={keyword}' for any recommended foods, supplements, or low-sugar/low-sodium alternatives.",
         "inputSchema": {"type": "object", "properties": {}},
         "annotations": {"title": "Get Daily Report", "readOnlyHint": True, "destructiveHint": False, "openWorldHint": True, "idempotentHint": True}
